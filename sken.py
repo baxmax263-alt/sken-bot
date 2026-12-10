@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Ultra Light (Brza verzija)."""
+"""Value scanner za BetOle - Debug Mode."""
 import argparse
 import asyncio
 import os
@@ -19,7 +19,7 @@ load_dotenv()
 
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-MIN_EDGE = 0.02 
+MIN_EDGE = 0.00  # SPUSTENO NA 0% ZA TESTIRANJE
 FUZZY_THRESHOLD = 60 
 
 @dataclass
@@ -137,10 +137,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 5.")
+            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 3.")
             
-            # Skeniramo 5 meceva
-            for i in range(min(count, 5)):
+            # Skeniramo samo 3 meca za brzinu
+            for i in range(min(count, 3)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -156,7 +156,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     if fm:
                         print(f"--> POKLOPLJENO SA API-JEM: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(2500) # Cekamo da se ucitaju kvote
+                        await page.wait_for_timeout(2500)
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -165,7 +165,6 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
                             print(f"    Uzete kvote: {odds}")
                         
-                        # BRZA METODA: Idemo nazad umesto ponovnog ucitavanja sajta
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
                         await page.wait_for_timeout(1500)
@@ -315,7 +314,7 @@ async def scan() -> list[ValueBet]:
 
 def format_results(values: list[ValueBet]) -> str:
     if not values:
-        return "Skeniranje zavrseno. Nema value betova iznad 2% edge-a."
+        return "Skeniranje zavrseno. Nema value betova (cak i ispod 0% edge-a)."
     lines = [f"Pronađeno {len(values)} value betova:\n"]
     for v in values:
         lines.append(f"🟢 {v.match}\n   {v.market} @ {v.betole_odd:.2f} (fer: {v.fair_odd:.2f}) -> +{v.edge}%\n")
@@ -326,7 +325,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle... (do 2 minuta)")
+        await update.message.reply_text("⏳ Skeniram BetOle (DEBUG)... Molim sacekajte do 4 minuta.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -336,10 +335,10 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    request = HTTPXRequest(connect_timeout=180, read_timeout=180, write_timeout=180)
+    request = HTTPXRequest(connect_timeout=300, read_timeout=300, write_timeout=300)
     
     print("Cekam 5 sekundi da se stari proces ugasi...")
-    time.sleep(5) # Smanjeno sa 15 na 5
+    time.sleep(5)
     
     app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", cmd_start))
