@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Cloud Final."""
+"""Value scanner za BetOle - Cloud Final (Optimized)."""
 import argparse
 import asyncio
 import os
@@ -89,14 +89,20 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
     matches: list[BetoleMatch] = []
     
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=True)
+        # Ovi argumenti su KLJUCNI za rad na serverima sa malo memorije
+        browser = await p.chromium.launch(
+            headless=True, 
+            args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+        )
         page = await browser.new_page()
         
         print("Otvaram BetOle (Fudbal)...")
-        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=60000)
+        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=90000)
         
-        await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
-        await page.wait_for_timeout(2000) 
+        print("Cekam da se ucitaju mecevi (do 90 sekundi)...")
+        # Povecali smo timeout na 90 sekundi
+        await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=90000)
+        await page.wait_for_timeout(3000) 
         
         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
         await page.wait_for_timeout(1000)
@@ -105,7 +111,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
         await page.mouse.move(500, 500)
         for _ in range(3):
             await page.mouse.wheel(0, 1000)
-            await page.wait_for_timeout(1500)
+            await page.wait_for_timeout(2000)
         
         mecevi = page.locator("ds-promo-match-prematch")
         count = await mecevi.count()
@@ -124,7 +130,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             if fm:
                 print(f"POKLOPLJENO: {home} vs {away}")
                 await current_match.click(force=True)
-                await page.wait_for_timeout(4000)
+                await page.wait_for_timeout(6000)
                 
                 text = await page.inner_text("body")
                 odds = extract_odds(text)
@@ -133,9 +139,9 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     matches.append(BetoleMatch(home, away, "Unknown", odds))
                     print(f"   Uzete kvote: {odds}")
                 
-                await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=60000)
-                await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
-                await page.wait_for_timeout(2000)
+                await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=90000)
+                await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=90000)
+                await page.wait_for_timeout(3000)
                 await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                 await page.wait_for_timeout(1000)
                 
@@ -278,7 +284,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle...")
+        await update.message.reply_text("⏳ Skeniram BetOle... (server se budi, moze potrajati do 1 minut)")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -308,7 +314,5 @@ def run_dummy_server():
     server.serve_forever()
 
 if __name__ == "__main__":
-    # Pokrecemo lažni server munjevito brzo
     threading.Thread(target=run_dummy_server, daemon=True).start()
-    # Pokrecemo bota
     run_bot()
