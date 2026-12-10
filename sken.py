@@ -19,7 +19,7 @@ load_dotenv()
 
 ODDS_API_KEY = os.getenv("ODDS_API_KEY", "").strip()
 TELEGRAM_TOKEN = os.getenv("TELEGRAM_TOKEN", "").strip()
-MIN_EDGE = 0.00  # SPUSTENO NA 0% ZA TESTIRANJE
+MIN_EDGE = 0.02  # SPUSTENO NA 0% ZA TESTIRANJE
 FUZZY_THRESHOLD = 60 
 
 @dataclass
