@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Cloud Final (Fix Timeout)."""
+"""Value scanner za BetOle - Cloud Final (Anti-Conflict)."""
 import argparse
 import asyncio
 import os
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 from scipy.stats import poisson
 import threading
+import time  # DODATO
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -116,7 +117,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             print("Skrolujem stranicu...")
             await page.mouse.move(500, 500)
-            for _ in range(2): # Skraceno skrolovanje za brzinu
+            for _ in range(2):
                 await page.mouse.wheel(0, 1500)
                 await page.wait_for_timeout(1000)
             
@@ -124,7 +125,6 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva na BetOle-u.")
             
-            # Uzimamo prva 2 meca za test (da ne preopteretimo server)
             for i in range(min(count, 2)):
                 current_match = mecevi.nth(i)
                 teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -138,7 +138,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 if fm:
                     print(f"POKLOPLJENO: {home} vs {away}")
                     await current_match.click(force=True)
-                    await page.wait_for_timeout(3000) # Skraceno cekanje
+                    await page.wait_for_timeout(3000)
                     
                     text = await page.inner_text("body")
                     odds = extract_odds(text)
@@ -306,8 +306,12 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    # OVO JE KLJUCNO: Povecavamo timeout na 2 minuta za Telegram
+    # Povecavamo timeout na 2 minuta
     request = HTTPXRequest(connect_timeout=120, read_timeout=120, write_timeout=120)
+    
+    # KLJUCNO: Cekamo 15 sekundi pre nego sto se bot poveze (da stari proces umre)
+    print("Cekam 15 sekundi da se stari proces ugasi...")
+    time.sleep(15)
     
     app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", cmd_start))
