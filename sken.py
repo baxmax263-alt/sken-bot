@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Ultra Light (Memory Cleanup)."""
+"""Value scanner za BetOle - Ultra Light (Brza verzija)."""
 import argparse
 import asyncio
 import os
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import math
 import threading
 import time
-import gc  # DODATO ZA CISCENJE MEMORIJE
+import gc
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -114,7 +114,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     "--disable-gpu",
                     "--single-process",
                     "--no-zygote",
-                    "--js-flags=--max-old-space-size=128" # OGRANICAVA MEMORIJU PRETRAZIVACA
+                    "--js-flags=--max-old-space-size=128"
                 ]
             )
             page = await browser.new_page()
@@ -124,7 +124,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             print("Otvaram BetOle...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
-            print("Cekam mec (do 120s)...")
+            print("Cekam mec...")
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(1500)
@@ -137,10 +137,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 3.")
+            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 5.")
             
-            # VRACENO NA 3 MECA
-            for i in range(min(count, 3)):
+            # Skeniramo 5 meceva
+            for i in range(min(count, 5)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -149,34 +149,34 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     home = teams[0].strip()
                     away = teams[1].strip()
                     
+                    print(f"Gledam mec: {home} vs {away}")
+                    
                     fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
                     
                     if fm:
-                        print(f"POKLOPLJENO: {home} vs {away}")
+                        print(f"--> POKLOPLJENO SA API-JEM: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(2500)
+                        await page.wait_for_timeout(2500) # Cekamo da se ucitaju kvote
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
                         
                         if odds:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
-                            print(f"   Uzete kvote: {odds}")
+                            print(f"    Uzete kvote: {odds}")
                         
-                        # --- CISCENJE MEMORIJE ---
-                        await page.goto("about:blank") # Prazni DOM
-                        gc.collect() # Brise Python smece
-                        # --------------------------
-                        
-                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+                        # BRZA METODA: Idemo nazad umesto ponovnog ucitavanja sajta
+                        await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(1000)
+                        await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-                        await page.wait_for_timeout(500)
                         
                         mecevi = page.locator("ds-promo-match-prematch")
+                    else:
+                        print("    Nema poklapanja u API-ju. Preskacem.")
+                        
                 except Exception as inner_e:
-                    print(f"Preskacem mec zbog greske: {inner_e}")
+                    print(f"    Preskacem mec zbog greske: {inner_e}")
                     continue
             
             await browser.close()
@@ -338,8 +338,8 @@ def run_bot():
 
     request = HTTPXRequest(connect_timeout=180, read_timeout=180, write_timeout=180)
     
-    print("Cekam 15 sekundi da se stari proces ugasi...")
-    time.sleep(15)
+    print("Cekam 5 sekundi da se stari proces ugasi...")
+    time.sleep(5) # Smanjeno sa 15 na 5
     
     app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", cmd_start))
