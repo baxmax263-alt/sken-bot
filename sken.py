@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Ultra Light (Vise liga)."""
+"""Value scanner za BetOle - Ultra Light (Memory Cleanup)."""
 import argparse
 import asyncio
 import os
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 import math
 import threading
 import time
+import gc  # DODATO ZA CISCENJE MEMORIJE
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -112,7 +113,8 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     "--disable-dev-shm-usage", 
                     "--disable-gpu",
                     "--single-process",
-                    "--no-zygote"
+                    "--no-zygote",
+                    "--js-flags=--max-old-space-size=128" # OGRANICAVA MEMORIJU PRETRAZIVACA
                 ]
             )
             page = await browser.new_page()
@@ -135,10 +137,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 6.")
+            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 3.")
             
-            # Skeniramo 6 meceva
-            for i in range(min(count, 6)):
+            # VRACENO NA 3 MECA
+            for i in range(min(count, 3)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -160,6 +162,11 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                         if odds:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
                             print(f"   Uzete kvote: {odds}")
+                        
+                        # --- CISCENJE MEMORIJE ---
+                        await page.goto("about:blank") # Prazni DOM
+                        gc.collect() # Brise Python smece
+                        # --------------------------
                         
                         await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
@@ -213,17 +220,16 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
     return probs
 
 async def fetch_fair_odds() -> list[FairMatch]:
-    # DODALI SMO NAJJACE LIGE
     league_keys = [
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
         "soccer_uefa_europa_conference_league",
-        "soccer_epl",                 # Engleska Premier Liga
-        "soccer_spain_la_liga",       # Spanija La Liga
-        "soccer_italy_serie_a",       # Italija Serija A
-        "soccer_germany_bundesliga",  # Nemacka Bundesliga
-        "soccer_france_ligue_one",    # Francuska Liga 1
-        "soccer_efl_champ"            # Engleska Championship
+        "soccer_epl",                 
+        "soccer_spain_la_liga",       
+        "soccer_italy_serie_a",       
+        "soccer_germany_bundesliga",  
+        "soccer_france_ligue_one",    
+        "soccer_efl_champ"            
     ]
     out: list[FairMatch] = []
     
