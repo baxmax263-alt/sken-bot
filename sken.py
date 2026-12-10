@@ -1,11 +1,10 @@
-"""Value scanner za BetOle - Cloud (3 Matches - Stable)."""
+"""Value scanner za BetOle - Ultra Light (Bez scipy)."""
 import argparse
 import asyncio
 import os
 import sys
 from dataclasses import dataclass
 import math
-from scipy.stats import poisson
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -42,6 +41,14 @@ class ValueBet:
     betole_odd: float
     fair_odd: float
     edge: float 
+
+# --- RUCNA MATEMATIKA ZA POISSON (Stedi memoriju) ---
+def poisson_pmf(k, lam):
+    if lam == 0: return 1.0 if k == 0 else 0.0
+    return (lam**k * math.exp(-lam)) / math.factorial(k)
+
+def poisson_cdf(k, lam):
+    return sum(poisson_pmf(i, lam) for i in range(int(k) + 1))
 
 def extract_odds(text: str) -> dict:
     odds = {}
@@ -110,11 +117,13 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 ]
             )
             page = await browser.new_page()
-            page.set_default_timeout(60000) 
+            page.set_default_timeout(120000) # Povecano na 2 minuta
             await page.route("**/*", route_intercept)
             
             print("Otvaram BetOle...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+            
+            print("Cekam mec (do 120s)...")
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(1500)
@@ -129,7 +138,6 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 3.")
             
-            # VRACENO NA 3 MECA ZA STABILNOST
             for i in range(min(count, 3)):
                 try:
                     current_match = mecevi.nth(i)
@@ -153,7 +161,6 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
                             print(f"   Uzete kvote: {odds}")
                         
-                        # Vracanje na listu
                         await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
                         await page.wait_for_timeout(1000)
@@ -185,15 +192,15 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
     probs["1"] = p_1
     probs["X"] = p_x
     probs["2"] = p_2
-    probs["over15"] = 1 - poisson.cdf(1, total_goals)
-    probs["over25"] = 1 - poisson.cdf(2, total_goals)
-    probs["under35"] = poisson.cdf(3, total_goals)
-    probs["under45"] = poisson.cdf(4, total_goals)
-    probs["home_over15"] = 1 - poisson.cdf(1, lambda_home)
-    probs["away_over15"] = 1 - poisson.cdf(1, lambda_away)
+    probs["over15"] = 1 - poisson_cdf(1, total_goals)
+    probs["over25"] = 1 - poisson_cdf(2, total_goals)
+    probs["under35"] = poisson_cdf(3, total_goals)
+    probs["under45"] = poisson_cdf(4, total_goals)
+    probs["home_over15"] = 1 - poisson_cdf(1, lambda_home)
+    probs["away_over15"] = 1 - poisson_cdf(1, lambda_away)
     
-    p_home_0 = poisson.pmf(0, lambda_home)
-    p_away_0 = poisson.pmf(0, lambda_away)
+    p_home_0 = poisson_pmf(0, lambda_home)
+    p_away_0 = poisson_pmf(0, lambda_away)
     probs["btts"] = 1 - p_home_0 - p_away_0 + (p_home_0 * p_away_0)
     
     if (p_1 + p_2) > 0:
@@ -295,7 +302,7 @@ async def scan() -> list[ValueBet]:
 
 def format_results(values: list[ValueBet]) -> str:
     if not values:
-        return "Skeniranje zavrseno. Nema value betova iznad 2% edge-a za pronadjene meceve."
+        return "Skeniranje zavrseno. Nema value betova iznad 2% edge-a."
     lines = [f"Pronađeno {len(values)} value betova:\n"]
     for v in values:
         lines.append(f"🟢 {v.match}\n   {v.market} @ {v.betole_odd:.2f} (fer: {v.fair_odd:.2f}) -> +{v.edge}%\n")
