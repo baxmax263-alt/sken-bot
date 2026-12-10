@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Ultra Light (Bez scipy)."""
+"""Value scanner za BetOle - Ultra Light (Vise liga)."""
 import argparse
 import asyncio
 import os
@@ -42,7 +42,6 @@ class ValueBet:
     fair_odd: float
     edge: float 
 
-# --- RUCNA MATEMATIKA ZA POISSON (Stedi memoriju) ---
 def poisson_pmf(k, lam):
     if lam == 0: return 1.0 if k == 0 else 0.0
     return (lam**k * math.exp(-lam)) / math.factorial(k)
@@ -117,7 +116,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 ]
             )
             page = await browser.new_page()
-            page.set_default_timeout(120000) # Povecano na 2 minuta
+            page.set_default_timeout(120000) 
             await page.route("**/*", route_intercept)
             
             print("Otvaram BetOle...")
@@ -136,9 +135,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 3.")
+            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 6.")
             
-            for i in range(min(count, 3)):
+            # Skeniramo 6 meceva
+            for i in range(min(count, 6)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -213,10 +213,17 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
     return probs
 
 async def fetch_fair_odds() -> list[FairMatch]:
+    # DODALI SMO NAJJACE LIGE
     league_keys = [
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
-        "soccer_uefa_europa_conference_league"
+        "soccer_uefa_europa_conference_league",
+        "soccer_epl",                 # Engleska Premier Liga
+        "soccer_spain_la_liga",       # Spanija La Liga
+        "soccer_italy_serie_a",       # Italija Serija A
+        "soccer_germany_bundesliga",  # Nemacka Bundesliga
+        "soccer_france_ligue_one",    # Francuska Liga 1
+        "soccer_efl_champ"            # Engleska Championship
     ]
     out: list[FairMatch] = []
     
