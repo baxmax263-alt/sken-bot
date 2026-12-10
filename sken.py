@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Cloud Final (Anti-Conflict)."""
+"""Value scanner za BetOle - Cloud Ultra-Low Memory."""
 import argparse
 import asyncio
 import os
@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import math
 from scipy.stats import poisson
 import threading
-import time  # DODATO
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import httpx
@@ -98,9 +98,20 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
     
     async with async_playwright() as p:
         try:
+            # DODATI ARGUMENTI ZA EKSTREMNO STEDENJE MEMORIJE
             browser = await p.chromium.launch(
                 headless=True, 
-                args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
+                args=[
+                    "--no-sandbox", 
+                    "--disable-setuid-sandbox", 
+                    "--disable-dev-shm-usage", 
+                    "--disable-gpu",
+                    "--single-process",
+                    "--no-zygote",
+                    "--disable-accelerated-2d-canvas",
+                    "--disable-web-security",
+                    "--memory-pressure-off"
+                ]
             )
             page = await browser.new_page()
             page.set_default_timeout(60000) 
@@ -125,7 +136,8 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva na BetOle-u.")
             
-            for i in range(min(count, 2)):
+            # PROVERAVAMO SAMO 1 MEC ZA TEST
+            for i in range(min(count, 1)):
                 current_match = mecevi.nth(i)
                 teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
                 if len(teams) < 2: continue
@@ -147,13 +159,8 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                         matches.append(BetoleMatch(home, away, "Unknown", odds))
                         print(f"   Uzete kvote: {odds}")
                     
-                    await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
-                    await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                    await page.wait_for_timeout(1000)
-                    await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-                    await page.wait_for_timeout(500)
-                    
-                    mecevi = page.locator("ds-promo-match-prematch")
+                    # Ne vracamo se na pocetnu, samo zatvaramo stranicu i prekidamo petlju jer smo uzeli 1 mec
+                    break
             
             await browser.close()
         except Exception as ex:
@@ -306,10 +313,8 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    # Povecavamo timeout na 2 minuta
     request = HTTPXRequest(connect_timeout=120, read_timeout=120, write_timeout=120)
     
-    # KLJUCNO: Cekamo 15 sekundi pre nego sto se bot poveze (da stari proces umre)
     print("Cekam 15 sekundi da se stari proces ugasi...")
     time.sleep(15)
     
