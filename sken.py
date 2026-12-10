@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Cloud Final (Ultra-Lightweight + Debug)."""
+"""Value scanner za BetOle - Cloud Final (Fix Timeout)."""
 import argparse
 import asyncio
 import os
@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import httpx
 from rapidfuzz import fuzz
 from dotenv import load_dotenv
+from telegram.request import HTTPXRequest
 
 load_dotenv()
 
@@ -96,14 +97,11 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
     
     async with async_playwright() as p:
         try:
-            print("Pokrecem pretrazivac...")
             browser = await p.chromium.launch(
                 headless=True, 
                 args=["--no-sandbox", "--disable-setuid-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
             )
             page = await browser.new_page()
-            
-            # KLJUCNO: Postavljamo default timeout na 60 sekundi za SVE akcije
             page.set_default_timeout(60000) 
             
             await page.route("**/*", route_intercept)
@@ -112,28 +110,22 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
             print("Cekam mec...")
-            try:
-                await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-            except Exception as e:
-                print(f"GRESKA: Nisam nasao mec. Title: {await page.title()}")
-                print(f"URL: {page.url}")
-                raise e
-
+            await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(1000)
             
             print("Skrolujem stranicu...")
             await page.mouse.move(500, 500)
-            for _ in range(3):
-                await page.mouse.wheel(0, 1000)
-                await page.wait_for_timeout(1500)
+            for _ in range(2): # Skraceno skrolovanje za brzinu
+                await page.mouse.wheel(0, 1500)
+                await page.wait_for_timeout(1000)
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva na BetOle-u.")
             
-            # Uzimamo prva 3 meca za test
-            for i in range(min(count, 3)):
+            # Uzimamo prva 2 meca za test (da ne preopteretimo server)
+            for i in range(min(count, 2)):
                 current_match = mecevi.nth(i)
                 teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
                 if len(teams) < 2: continue
@@ -146,7 +138,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 if fm:
                     print(f"POKLOPLJENO: {home} vs {away}")
                     await current_match.click(force=True)
-                    await page.wait_for_timeout(4000)
+                    await page.wait_for_timeout(3000) # Skraceno cekanje
                     
                     text = await page.inner_text("body")
                     odds = extract_odds(text)
@@ -157,16 +149,15 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     
                     await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                     await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                    await page.wait_for_timeout(2000)
-                    await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                     await page.wait_for_timeout(1000)
+                    await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
+                    await page.wait_for_timeout(500)
                     
                     mecevi = page.locator("ds-promo-match-prematch")
             
             await browser.close()
         except Exception as ex:
             print(f"Kriticna greska u scrape_betole: {ex}")
-            # Ne dizemo gresku dalje, vracamo prazno da bot ne bi pukao
             return []
             
     return matches
@@ -305,7 +296,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle... (bez slika, trebalo bi da bude brzo)")
+        await update.message.reply_text("⏳ Skeniram BetOle... (molim sacekajte do 2 minuta)")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -315,7 +306,10 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    app = Application.builder().token(TELEGRAM_TOKEN).build()
+    # OVO JE KLJUCNO: Povecavamo timeout na 2 minuta za Telegram
+    request = HTTPXRequest(connect_timeout=120, read_timeout=120, write_timeout=120)
+    
+    app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("sken", cmd_sken))
     print("Bot pokrenut. Komanda: /sken")
