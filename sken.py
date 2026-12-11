@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Agresivna pretraga (6 meceva)."""
+"""Value scanner za BetOle - Ispravljena AT Formula (Poluvrijeme ili Kraj)."""
 import argparse
 import asyncio
 import os
@@ -124,23 +124,22 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             print("Otvaram BetOle...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
-            print("Cekam mec (agresivno cekanje)...")
+            print("Cekam mec...")
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-            await page.wait_for_timeout(3000) # DUZE CEKANJE PRE SKROLA
+            await page.wait_for_timeout(2000)
             
             print("Agresivno skrolujem stranicu...")
             await page.mouse.move(500, 500)
-            for _ in range(6): # VISE SKROLOVANJA
+            for _ in range(4):
                 await page.mouse.wheel(0, 2000)
-                await page.wait_for_timeout(1500)
+                await page.wait_for_timeout(1000)
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 6.")
+            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 5.")
             
-            # PODIGNUTO NA 6 MECEVA
-            for i in range(min(count, 6)):
+            for i in range(min(count, 5)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -154,7 +153,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     if fm:
                         print(f"POKLOPLJENO: {home} vs {away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(3000) # DUZE CEKANJE UNUTAR MECA
+                        await page.wait_for_timeout(3000)
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -163,10 +162,9 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
                             print(f"   Uzete kvote: {odds}")
                         
-                        # Ciscenje memorije pre povratka
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(2000) # DUZE CEKANJE PRI POVRATKU
+                        await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         mecevi = page.locator("ds-promo-match-prematch")
@@ -209,8 +207,15 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
         probs["dnb1"] = p_1 / (p_1 + p_2)
         probs["dnb2"] = p_2 / (p_1 + p_2)
         
-    probs["at1"] = p_1 + ((1 - p_1) * 0.15)
-    probs["at2"] = p_2 + ((1 - p_2) * 0.15)
+    # --- CLAUDE'S CORRECTED EMPIRICAL FORMULA (HT/FT) ---
+    # AT1 = P1 + PX*(0.503*P1 - 0.180) + P2*(0.525*P1 + 0.058)
+    # AT2 = P2 + PX*(0.503*P2 - 0.180) + P1*(0.525*P2 + 0.058)
+    at1 = p_1 + p_x * (0.503 * p_1 - 0.180) + p_2 * (0.525 * p_1 + 0.058)
+    at2 = p_2 + p_x * (0.503 * p_2 - 0.180) + p_1 * (0.525 * p_2 + 0.058)
+    
+    # Sanity check (bounds check)
+    probs["at1"] = max(p_1, min(0.99, at1))
+    probs["at2"] = max(p_2, min(0.99, at2))
 
     return probs
 
@@ -288,7 +293,12 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
             fair_prob = fm.fair_probs[market]
             fair_odd = 1 / fair_prob
             edge = (fair_prob * betole_odd) - 1
+            
             if edge >= MIN_EDGE:
+                # Claude-ova provera: Ako je EV iznad 15%, mozda je greska u citanju
+                if edge > 0.15:
+                    print(f"!!! SUMNJIVO VISOK EV ({edge*100:.2f}%) ZA: {bm.home} vs {bm.away} - {market} @ {betole_odd}")
+                
                 results.append(ValueBet(
                     match=f"{bm.home} vs {bm.away}",
                     market=market.upper(),
@@ -321,7 +331,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle... (agresivna pretraga do 6 mečeva, sačekajte do 5 minuta)")
+        await update.message.reply_text("⏳ Skeniram BetOle... (do 5 minuta)")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
