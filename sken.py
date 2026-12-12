@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Ispravljena AT Formula (Poluvrijeme ili Kraj)."""
+"""Value scanner za BetOle - League Expansion (15 Matches)."""
 import argparse
 import asyncio
 import os
@@ -124,22 +124,31 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             print("Otvaram BetOle...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
-            print("Cekam mec...")
+            print("Cekam pocetnu...")
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
-            print("Agresivno skrolujem stranicu...")
-            await page.mouse.move(500, 500)
-            for _ in range(4):
-                await page.mouse.wheel(0, 2000)
-                await page.wait_for_timeout(1000)
+            # --- POKUSAJ DA KLIKNEMO NA PREMIER LIGU ---
+            print("Trazim ligu (Premier Liga)...")
+            try:
+                # Trazimo link ili tab sa imenom Premier Liga
+                league_tab = page.get_by_text("Premier Liga", exact=False).first
+                await league_tab.click(force=True)
+                print("Usao u Premier Ligu! Cekam meceve...")
+                await page.wait_for_timeout(3000)
+            except Exception as e:
+                print("Ne mogu da nadjem Premier Ligu, skeniram sta ima na pocetnoj.")
+            
+            # Uklanjamo reklame opet ako su iskocile
+            await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na BetOle-u. Proveravam prvih 5.")
+            print(f"Pronasao sam {count} meceva. Skeniram prvih 15.")
             
-            for i in range(min(count, 5)):
+            # Skeniramo do 15 meceva
+            for i in range(min(count, 15)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -148,10 +157,12 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     home = teams[0].strip()
                     away = teams[1].strip()
                     
+                    print(f"Proveravam: {home} vs {away}")
+                    
                     fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
                     
                     if fm:
-                        print(f"POKLOPLJENO: {home} vs {away}")
+                        print(f"--> POKLOPLJENO SA API-JEM: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
                         await page.wait_for_timeout(3000)
                         
@@ -160,11 +171,16 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                         
                         if odds:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
-                            print(f"   Uzete kvote: {odds}")
+                            print(f"    Uzete kvote: {odds}")
+                        
+                        # --- CISCENJE MEMORIJE ---
+                        await page.goto("about:blank")
+                        gc.collect()
+                        # --------------------------
                         
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(1500)
+                        await page.wait_for_timeout(2000)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         mecevi = page.locator("ds-promo-match-prematch")
@@ -207,13 +223,10 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
         probs["dnb1"] = p_1 / (p_1 + p_2)
         probs["dnb2"] = p_2 / (p_1 + p_2)
         
-    # --- CLAUDE'S CORRECTED EMPIRICAL FORMULA (HT/FT) ---
-    # AT1 = P1 + PX*(0.503*P1 - 0.180) + P2*(0.525*P1 + 0.058)
-    # AT2 = P2 + PX*(0.503*P2 - 0.180) + P1*(0.525*P2 + 0.058)
+    # Ispravljena Claude-ova formula za HT/FT
     at1 = p_1 + p_x * (0.503 * p_1 - 0.180) + p_2 * (0.525 * p_1 + 0.058)
     at2 = p_2 + p_x * (0.503 * p_2 - 0.180) + p_1 * (0.525 * p_2 + 0.058)
     
-    # Sanity check (bounds check)
     probs["at1"] = max(p_1, min(0.99, at1))
     probs["at2"] = max(p_2, min(0.99, at2))
 
@@ -295,7 +308,6 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
             edge = (fair_prob * betole_odd) - 1
             
             if edge >= MIN_EDGE:
-                # Claude-ova provera: Ako je EV iznad 15%, mozda je greska u citanju
                 if edge > 0.15:
                     print(f"!!! SUMNJIVO VISOK EV ({edge*100:.2f}%) ZA: {bm.home} vs {bm.away} - {market} @ {betole_odd}")
                 
@@ -331,7 +343,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle... (do 5 minuta)")
+        await update.message.reply_text("⏳ Skeniram Premier Ligu (do 15 mečeva)... Molim sačekajte do 10 minuta.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -341,7 +353,7 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    request = HTTPXRequest(connect_timeout=300, read_timeout=300, write_timeout=300)
+    request = HTTPXRequest(connect_timeout=600, read_timeout=600, write_timeout=600)
     
     print("Cekam 5 sekundi da se stari proces ugasi...")
     time.sleep(5)
