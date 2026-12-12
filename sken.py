@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Pametno skeniranje (20 meceva)."""
+"""Value scanner za BetOle - Skeniranje 50 meceva."""
 import argparse
 import asyncio
 import os
@@ -131,16 +131,16 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             print("Skrolujem da ucitam vise meceva...")
             await page.mouse.move(500, 500)
-            for _ in range(3):
-                await page.mouse.wheel(0, 2000)
+            for _ in range(6): # Agresivnije skrolovanje za 50 meceva
+                await page.mouse.wheel(0, 2500)
                 await page.wait_for_timeout(1000)
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva. Skeniram prvih 20.")
+            print(f"Pronasao sam {count} meceva. Skeniram prvih 50.")
             
-            # Skeniramo do 20 meceva sa glavne strane
-            for i in range(min(count, 20)):
+            # Skeniramo do 50 meceva
+            for i in range(min(count, 50)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -149,7 +149,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     home = teams[0].strip()
                     away = teams[1].strip()
                     
-                    print(f"Proveravam ({i+1}/20): {home} vs {away}")
+                    print(f"Proveravam ({i+1}/50): {home} vs {away}")
                     
                     fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
                     
@@ -170,12 +170,12 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                         
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(1500)
+                        await page.wait_for_timeout(1000) # Malo krace cekanje zbog brzine
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         mecevi = page.locator("ds-promo-match-prematch")
                     else:
-                        print("    Nema poklapanja u API-ju. Preskacem.")
+                        pass # Samo preskacemo, ne pisemo u log da ne bi zatrpali
                         
                 except Exception as inner_e:
                     print(f"Preskacem mec zbog greske: {inner_e}")
@@ -216,7 +216,6 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
         probs["dnb1"] = p_1 / (p_1 + p_2)
         probs["dnb2"] = p_2 / (p_1 + p_2)
         
-    # Ispravljena Claude-ova formula za HT/FT
     at1 = p_1 + p_x * (0.503 * p_1 - 0.180) + p_2 * (0.525 * p_1 + 0.058)
     at2 = p_2 + p_x * (0.503 * p_2 - 0.180) + p_1 * (0.525 * p_2 + 0.058)
     
@@ -318,7 +317,7 @@ async def scan() -> list[ValueBet]:
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print("2. Skeniram BetOle...")
+    print("2. Skeniram BetOle (50 meceva)...")
     betole = await scrape_betole(fair)
     
     return await find_value(betole, fair)
@@ -336,7 +335,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle (20 mečeva sa glavne strane)... Molim sačekajte do 10 minuta.")
+        await update.message.reply_text("⏳ Skeniram BetOle (50 mečeva)... Ovo može potrajati do 12 minuta. Molim sačekajte.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -346,7 +345,7 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    request = HTTPXRequest(connect_timeout=900, read_timeout=900, write_timeout=900) # 15 min timeout
+    request = HTTPXRequest(connect_timeout=900, read_timeout=900, write_timeout=900)
     
     print("Cekam 5 sekundi da se stari proces ugasi...")
     time.sleep(5)
