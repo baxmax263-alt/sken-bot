@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Zlatna Verzija (8 meceva)."""
+"""Value scanner za BetOle - Zlatna Verzija (8 meceva, bez filtera)."""
 import argparse
 import asyncio
 import os
@@ -9,6 +9,9 @@ import threading
 import time
 import gc
 from http.server import BaseHTTPRequestHandler, HTTPServer
+
+if hasattr(sys.stdout, 'reconfigure'):
+    sys.stdout.reconfigure(line_buffering=True)
 
 import httpx
 from rapidfuzz import fuzz
@@ -99,14 +102,10 @@ async def route_intercept(route):
     else:
         await route.continue_()
 
-async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> list[BetoleMatch]:
+async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
     from playwright.async_api import async_playwright
     matches: list[BetoleMatch] = []
     
-    if len(fair_matches) == 0:
-        print("Nema fer meceva na API-ju. Prekidam skeniranje.")
-        return []
-
     async with async_playwright() as p:
         try:
             browser = await p.chromium.launch(
@@ -122,21 +121,20 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                 ]
             )
             page = await browser.new_page()
-            # Smanjujemo viewport (ekran) da stedimo memoriju
             await page.set_viewport_size({"width": 400, "height": 800})
             
             page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
-            print(f"Otvaram BetOle (Filter: {league_filter})...")
-            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=60000)
+            print("Otvaram BetOle (glavna stranica)...")
+            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
-            await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=60000)
+            await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
             print("Skrolujem da ucitam vise meceva...")
-            for _ in range(5): 
+            for _ in range(5):
                 await page.mouse.wheel(0, 2000)
                 await page.wait_for_timeout(1000)
                 await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
@@ -148,22 +146,14 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             
             processed = 0
             for i in range(min(count, 15)): 
-                if processed >= 8: 
+                if processed >= 8: # LIMIT 8
                     break
                     
                 try:
                     current_match = mecevi.nth(i)
                     
-                    # Provera lige
-                    if league_filter:
-                        league_el = await current_match.locator(".es-match-league").all_inner_texts()
-                        if not league_el: continue
-                        league_name = league_el[0].strip()
-                        if fuzz.token_set_ratio(league_filter.lower(), league_name.lower()) < 75:
-                            continue
-                    else:
-                        league_el = await current_match.locator(".es-match-league").all_inner_texts()
-                        league_name = league_el[0].strip() if league_el else "Unknown"
+                    league_el = await current_match.locator(".es-match-league").all_inner_texts()
+                    league_name = league_el[0].strip() if league_el else "Unknown"
                         
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
                     if len(teams) < 2: continue
@@ -188,7 +178,6 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                             print(f"    Uzete kvote: {list(odds.keys())}")
                             processed += 1
                         
-                        # Vracanje NAZAD (brza metoda koja je radila)
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
                         await page.wait_for_timeout(1500)
@@ -340,20 +329,20 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
                 ))
     return sorted(results, key=lambda v: v.edge, reverse=True)
 
-async def scan(league_filter: str) -> list[ValueBet]:
-    print(f"1. Preuzimam fer kvote sa API-ja (Filter: {league_filter})...")
+async def scan() -> list[ValueBet]:
+    print("1. Preuzimam fer kvote sa API-ja...")
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print(f"2. Skeniram BetOle (do 8 meceva) za ligu: {league_filter}...")
-    betole = await scrape_betole(fair, league_filter)
+    print("2. Skeniram BetOle (do 8 meceva)...")
+    betole = await scrape_betole(fair)
     
     return await find_value(betole, fair)
 
-def format_results(values: list[ValueBet], league_filter: str) -> str:
+def format_results(values: list[ValueBet]) -> str:
     if not values:
-        return f"Skeniranje za '{league_filter}' zavrseno. Nema value betova iznad 2% edge-a."
-    lines = [f"Pronađeno {len(values)} value betova za '{league_filter}':\n"]
+        return "Skeniranje zavrseno. Nema value betova iznad 2% edge-a."
+    lines = [f"Pronađeno {len(values)} value betova:\n"]
     for v in values:
         lines.append(f"🟢 {v.match}\n   {v.market} @ {v.betole_odd:.2f} (fer: {v.fair_odd:.2f}) -> +{v.edge}%\n")
     return "\n".join(lines)
@@ -362,46 +351,16 @@ def run_bot():
     from telegram import Update
     from telegram.ext import Application, CommandHandler, ContextTypes
 
-    async def run_scan_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE, filter_ime: str):
-        await update.message.reply_text(f"⏳ Skeniram BetOle za ligu: {filter_ime} (do 8 mečeva)... Molim sačekajte.")
+    async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await update.message.reply_text("⏳ Skeniram BetOle (do 8 mečeva)... Molim sačekajte.")
         try:
-            values = await scan(filter_ime)
-            await update.message.reply_text(format_results(values, filter_ime))
+            values = await scan()
+            await update.message.reply_text(format_results(values))
         except Exception as e:
             await update.message.reply_text(f"❌ Greška: {e}")
 
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text(
-            "Dobrodošao! Koristi sledeće komande:\n"
-            "/sken - Skenira do 8 mečeva (sve lige)\n"
-            "/england - Premier League\n"
-            "/spain - LaLiga\n"
-            "/germany - Bundesliga\n"
-            "/italy - Serie A\n"
-            "/france - Ligue 1\n"
-            "/serbia - Super Liga"
-        )
-
-    async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "") 
-
-    async def cmd_england(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "Premier League")
-        
-    async def cmd_spain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "LaLiga")
-        
-    async def cmd_germany(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "Bundesliga")
-        
-    async def cmd_italy(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "Serie A")
-        
-    async def cmd_france(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "Ligue 1")
-        
-    async def cmd_serbia(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "Super Liga")
+        await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
     request = HTTPXRequest(connect_timeout=600, read_timeout=600, write_timeout=600)
     
@@ -412,14 +371,8 @@ def run_bot():
     
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("sken", cmd_sken))
-    app.add_handler(CommandHandler("england", cmd_england))
-    app.add_handler(CommandHandler("spain", cmd_spain))
-    app.add_handler(CommandHandler("germany", cmd_germany))
-    app.add_handler(CommandHandler("italy", cmd_italy))
-    app.add_handler(CommandHandler("france", cmd_france))
-    app.add_handler(CommandHandler("serbia", cmd_serbia))
     
-    print("Bot pokrenut. Komande: /sken, /england, /spain, /germany, /italy, /france, /serbia")
+    print("Bot pokrenut. Komanda: /sken")
     app.run_polling(drop_pending_updates=True)
 
 class DummyHandler(BaseHTTPRequestHandler):
