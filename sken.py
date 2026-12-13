@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Limit 8 meceva na pocetnoj."""
+"""Value scanner za BetOle - Multi-League Commands."""
 import argparse
 import asyncio
 import os
@@ -99,7 +99,7 @@ async def route_intercept(route):
     else:
         await route.continue_()
 
-async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
+async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> list[BetoleMatch]:
     from playwright.async_api import async_playwright
     matches: list[BetoleMatch] = []
     
@@ -121,16 +121,14 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
-            print("Otvaram BetOle (pocetna stranica)...")
+            print(f"Otvaram BetOle (Tražim ligu: {league_filter})...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
-            print("Cekam mec...")
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
-            print("Skrolujem da ucitam sto vise meceva...")
-            # Skrolujemo agresivno da izvucemo meceve iz svih liga na pocetnoj
+            print("Skrolujem da ucitam vise meceva...")
             for _ in range(5):
                 await page.mouse.wheel(0, 2000)
                 await page.wait_for_timeout(1000)
@@ -139,48 +137,57 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva na stranici. Skeniram prvih 8.")
+            print(f"Pronasao sam {count} meceva ukupno. Filtriram za: {league_filter}...")
             
-            # Skeniramo 8 meceva
-            for i in range(min(count, 8)):
+            processed = 0
+            # Skeniramo dok ne obradimo 5 meceva iz trazene lige (ili dok ne potrosimo sve sa liste)
+            for i in range(min(count, 30)):
+                if processed >= 5:
+                    break # Nasli smo 5, dosta je, cuvamo memoriju
+                    
                 try:
                     current_match = mecevi.nth(i)
+                    
+                    # PRVO PROVERAVAMO LIGU
+                    league_el = await current_match.locator(".es-match-league").all_inner_texts()
+                    if not league_el: continue
+                    league_name = league_el[0].strip()
+                    
+                    # Ako liga ne sadrzi trazeni tekst, preskacemo momentalno!
+                    if league_filter.lower() not in league_name.lower():
+                        continue
+                        
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
                     if len(teams) < 2: continue
                     
                     home = teams[0].strip()
                     away = teams[1].strip()
                     
-                    print(f"Proveravam ({i+1}/8): {home} vs {away}")
+                    print(f"Proveravam ({league_name}): {home} vs {away}")
                     
                     fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
                     
                     if fm:
                         print(f"--> POKLOPLJENO: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(4000) # Cekamo da se ucitaju kvote
+                        await page.wait_for_timeout(4000) 
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
                         
                         if odds:
-                            matches.append(BetoleMatch(home, away, "Unknown", odds))
+                            matches.append(BetoleMatch(home, away, league_name, odds))
                             print(f"    Uzete kvote: {list(odds.keys())}")
-                        else:
-                            print("    Nema kvota u tekstu.")
+                            processed += 1
                         
-                        # Vracanje NAZAD (dugme Nazad na pretrazivacu)
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
                         await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
-                        # Osvezavamo lokator jer se DOM promenio
                         mecevi = page.locator("ds-promo-match-prematch")
-                        
                 except Exception as inner_e:
                     print(f"Preskacem mec zbog greske: {inner_e}")
-                    # Ako go_back() zapne, idemo na pocetnu
                     try:
                         await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
@@ -310,7 +317,7 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
             
             if edge >= MIN_EDGE:
                 results.append(ValueBet(
-                    match=f"{bm.home} vs {bm.away}",
+                    match=f"{bm.home} vs {bm.away} ({bm.league})",
                     market=market.upper(),
                     betole_odd=betole_odd,
                     fair_odd=round(fair_odd, 2),
@@ -318,20 +325,20 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
                 ))
     return sorted(results, key=lambda v: v.edge, reverse=True)
 
-async def scan() -> list[ValueBet]:
-    print("1. Preuzimam fer kvote sa API-ja...")
+async def scan(league_filter: str) -> list[ValueBet]:
+    print(f"1. Preuzimam fer kvote sa API-ja (Filter: {league_filter})...")
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print("2. Skeniram BetOle (8 meceva)...")
-    betole = await scrape_betole(fair)
+    print(f"2. Skeniram BetOle za ligu: {league_filter}...")
+    betole = await scrape_betole(fair, league_filter)
     
     return await find_value(betole, fair)
 
-def format_results(values: list[ValueBet]) -> str:
+def format_results(values: list[ValueBet], league_filter: str) -> str:
     if not values:
-        return "Skeniranje zavrseno. Nema value betova iznad 2% edge-a."
-    lines = [f"Pronađeno {len(values)} value betova:\n"]
+        return f"Skeniranje za ligu '{league_filter}' zavrseno. Nema value betova iznad 2% edge-a."
+    lines = [f"Pronađeno {len(values)} value betova za '{league_filter}':\n"]
     for v in values:
         lines.append(f"🟢 {v.match}\n   {v.market} @ {v.betole_odd:.2f} (fer: {v.fair_odd:.2f}) -> +{v.edge}%\n")
     return "\n".join(lines)
@@ -340,16 +347,54 @@ def run_bot():
     from telegram import Update
     from telegram.ext import Application, CommandHandler, ContextTypes
 
-    async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle (8 mečeva)... Molim sačekajte do 10 minuta.")
+    # Glavna funkcija za pokretanje skena sa filterom
+    async def run_scan_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE, filter_ime: str):
+        await update.message.reply_text(f"⏳ Skeniram BetOle za ligu: {filter_ime}... Molim sačekajte do 5 minuta.")
         try:
-            values = await scan()
-            await update.message.reply_text(format_results(values))
+            values = await scan(filter_ime)
+            await update.message.reply_text(format_results(values, filter_ime))
         except Exception as e:
             await update.message.reply_text(f"❌ Greška: {e}")
 
+    # Definicije komandi
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("Posalji /sken za skeniranje value betova.")
+        await update.message.reply_text(
+            "Dobrodošao! Koristi sledeće komande za skeniranje:\n"
+            "/sken - Skenira sve dostupne mečeve (do 8)\n"
+            "/england - Engleska Premier Liga\n"
+            "/spain - Španska LaLiga\n"
+            "/germany - Nemačka Bundesliga\n"
+            "/italy - Italijanska Serie A\n"
+            "/france - Francuska Ligue 1\n"
+            "/serbia - Srpska Super Liga"
+        )
+
+    async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await update.message.reply_text("⏳ Skeniram sve dostupne mečeve... Molim sačekajte.")
+        try:
+            # Ovde ne filtriramo ligu, uzimamo prvih 8 bilo kojih
+            values = await scan("") 
+            await update.message.reply_text(format_results(values, "Sve lige"))
+        except Exception as e:
+            await update.message.reply_text(f"❌ Greška: {e}")
+
+    async def cmd_england(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "Premier League")
+        
+    async def cmd_spain(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "LaLiga")
+        
+    async def cmd_germany(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "Bundesliga")
+        
+    async def cmd_italy(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "Serie A")
+        
+    async def cmd_france(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "Ligue 1")
+        
+    async def cmd_serbia(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await run_scan_command(update, ctx, "Super Liga")
 
     request = HTTPXRequest(connect_timeout=600, read_timeout=600, write_timeout=600)
     
@@ -357,9 +402,18 @@ def run_bot():
     time.sleep(5)
     
     app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
+    
+    # Dodajemo sve komande
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("sken", cmd_sken))
-    print("Bot pokrenut. Komanda: /sken")
+    app.add_handler(CommandHandler("england", cmd_england))
+    app.add_handler(CommandHandler("spain", cmd_spain))
+    app.add_handler(CommandHandler("germany", cmd_germany))
+    app.add_handler(CommandHandler("italy", cmd_italy))
+    app.add_handler(CommandHandler("france", cmd_france))
+    app.add_handler(CommandHandler("serbia", cmd_serbia))
+    
+    print("Bot pokrenut. Komande: /sken, /england, /spain, /germany, /italy, /france, /serbia")
     app.run_polling(drop_pending_updates=True)
 
 class DummyHandler(BaseHTTPRequestHandler):
