@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Fix za skrolovanje i timeout."""
+"""Value scanner za BetOle - Klik na 'Sve' i 20 meceva."""
 import argparse
 import asyncio
 import os
@@ -118,8 +118,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 ]
             )
             page = await browser.new_page()
-            # Smanjujemo default timeout na 30s, da ne cekamo 2 minuta ako zapne
-            page.set_default_timeout(30000) 
+            page.set_default_timeout(15000) # SMANJENO NA 15s da ne ceka 2 minuta
             await page.route("**/*", route_intercept)
             
             print("Otvaram BetOle (glavna stranica)...")
@@ -130,8 +129,16 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
+            # --- KLIK NA "SVE" ---
+            print("Klikcem na tab 'Sve' da ucitam sve meceve...")
+            try:
+                sve_tab = page.get_by_text("Svi", exact=True).or_(page.get_by_text("Sve", exact=True)).first
+                await sve_tab.click(force=True)
+                await page.wait_for_timeout(3000)
+            except Exception as e:
+                print("Ne mogu da kliknem na 'Sve', nastavljam sa onim sto imam.")
+            
             print("Skrolujem unutar glavnog kontejnera...")
-            # OVO JE PRAVI NACIN ZA IONIC APLIKACIJE
             for _ in range(5):
                 await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
                 await page.wait_for_timeout(1500)
@@ -140,6 +147,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva. Skeniram prvih 20.")
             
+            # SKENIRAMO DO 20 (da testiramo da li 'Sve' radi)
             for i in range(min(count, 20)):
                 try:
                     current_match = mecevi.nth(i)
@@ -156,8 +164,7 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     if fm:
                         print(f"--> POKLOPLJENO SA API-JEM: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        # Cekamo fiksno 5 sekundi da se ucitaju kvote (umesto 120s)
-                        await page.wait_for_timeout(5000) 
+                        await page.wait_for_timeout(4000) # Cekamo 4s da se ucitaju kvote
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -166,20 +173,15 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                             matches.append(BetoleMatch(home, away, "Unknown", odds))
                             print(f"    Uzete kvote: {odds}")
                         else:
-                            print("    Nema kvota u tekstu, preskacem.")
+                            print("    Nema kvota u tekstu.")
                         
-                        await page.goto("about:blank")
-                        gc.collect()
-                        
-                        await page.go_back()
+                        # Vracamo se direktno na URL (stabilnije od go_back)
+                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(1500)
+                        await page.wait_for_timeout(2000)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         mecevi = page.locator("ds-promo-match-prematch")
-                    else:
-                        pass
-                        
                 except Exception as inner_e:
                     print(f"Preskacem mec zbog greske: {inner_e}")
                     continue
@@ -303,9 +305,6 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
             edge = (fair_prob * betole_odd) - 1
             
             if edge >= MIN_EDGE:
-                if edge > 0.15:
-                    print(f"!!! SUMNJIVO VISOK EV ({edge*100:.2f}%) ZA: {bm.home} vs {bm.away} - {market} @ {betole_odd}")
-                
                 results.append(ValueBet(
                     match=f"{bm.home} vs {bm.away}",
                     market=market.upper(),
@@ -320,7 +319,7 @@ async def scan() -> list[ValueBet]:
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print("2. Skeniram BetOle (20 meceva)...")
+    print("2. Skeniram BetOle (20 meceva za test)...")
     betole = await scrape_betole(fair)
     
     return await find_value(betole, fair)
@@ -338,7 +337,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle... Molim sačekajte do 10 minuta.")
+        await update.message.reply_text("⏳ Skeniram BetOle (klik na 'Sve')... Molim sačekajte do 10 minuta.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
