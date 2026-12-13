@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - 8 meceva + Multi-League Filter."""
+"""Value scanner za BetOle - 8 meceva + Fix za timeout."""
 import argparse
 import asyncio
 import os
@@ -121,19 +121,22 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             # Smanjujemo viewport da stedi memoriju
             await page.set_viewport_size({"width": 400, "height": 800})
             
+            # POVECAVAMO TIMEOUT NA 60 SEKUNDI
             page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
             print(f"Otvaram BetOle (Filter: {league_filter})...")
-            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+            # Dodajemo timeout i za goto
+            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=60000)
             
-            await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+            print("Cekam da se pojave prvi mecevi...")
+            await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=60000)
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
-            print("Skrolujem da ucitam vise meceva...")
-            for _ in range(5):
-                await page.mouse.wheel(0, 2000)
+            print("Skrolujem agresivno da ucitam sve meceve...")
+            for _ in range(8): # Povecano na 8 skrolovanja
+                await page.mouse.wheel(0, 2500)
                 await page.wait_for_timeout(1000)
                 await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
                 await page.wait_for_timeout(1000)
@@ -143,7 +146,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             print(f"Pronasao sam {count} meceva ukupno. Skeniram do 8.")
             
             processed = 0
-            for i in range(min(count, 15)): # Gledamo do 15 da bi nasli 8 koji odgovaraju
+            for i in range(min(count, 15)): 
                 if processed >= 8:
                     break
                     
@@ -174,7 +177,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                     if fm:
                         print(f"--> POKLOPLJENO: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(4000) # Ovo je radilo za 8 meceva
+                        await page.wait_for_timeout(4000) 
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -184,19 +187,18 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                             print(f"    Uzete kvote: {list(odds.keys())}")
                             processed += 1
                         
-                        # Vracanje NAZAD (kako je radilo za 8)
                         await page.go_back()
-                        await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+                        await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
                         await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
-                        gc.collect() # Cistimo memoriju
+                        gc.collect()
                         mecevi = page.locator("ds-promo-match-prematch")
                 except Exception as inner_e:
                     print(f"Preskacem mec zbog greske: {inner_e}")
                     try:
-                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
-                        await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded", timeout=60000)
+                        await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
                         await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         mecevi = page.locator("ds-promo-match-prematch")
@@ -376,7 +378,7 @@ def run_bot():
         )
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await run_scan_command(update, ctx, "") # Prazan filter znaci sve lige
+        await run_scan_command(update, ctx, "") 
 
     async def cmd_england(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await run_scan_command(update, ctx, "Premier League")
