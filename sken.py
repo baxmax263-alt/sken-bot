@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Klik na 'Sve' i 20 meceva."""
+"""Value scanner za BetOle - Fix za ucitavanje i 'Sve' tab."""
 import argparse
 import asyncio
 import os
@@ -118,7 +118,8 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 ]
             )
             page = await browser.new_page()
-            page.set_default_timeout(15000) # SMANJENO NA 15s da ne ceka 2 minuta
+            # Vracamo timeout na 60s za pocetno ucitavanje
+            page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
             print("Otvaram BetOle (glavna stranica)...")
@@ -129,14 +130,16 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
-            # --- KLIK NA "SVE" ---
-            print("Klikcem na tab 'Sve' da ucitam sve meceve...")
+            # --- POUZDANIJI KLIK NA "SVE" ---
+            print("Klikcem na tab 'Sve' (Svi)...")
             try:
-                sve_tab = page.get_by_text("Svi", exact=True).or_(page.get_by_text("Sve", exact=True)).first
+                # Trazimo bilo koji ion-segment-button koji sadrzi tekst 'Svi' ili 'Sve'
+                sve_tab = page.locator("ion-segment-button").filter(has_text="Svi").or_(page.locator("ion-segment-button").filter(has_text="Sve")).first
                 await sve_tab.click(force=True)
                 await page.wait_for_timeout(3000)
+                print("Uspesno kliknut tab 'Sve'.")
             except Exception as e:
-                print("Ne mogu da kliknem na 'Sve', nastavljam sa onim sto imam.")
+                print(f"Ne mogu da kliknem na 'Sve': {e}")
             
             print("Skrolujem unutar glavnog kontejnera...")
             for _ in range(5):
@@ -147,7 +150,6 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             count = await mecevi.count()
             print(f"Pronasao sam {count} meceva. Skeniram prvih 20.")
             
-            # SKENIRAMO DO 20 (da testiramo da li 'Sve' radi)
             for i in range(min(count, 20)):
                 try:
                     current_match = mecevi.nth(i)
@@ -164,7 +166,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     if fm:
                         print(f"--> POKLOPLJENO SA API-JEM: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(4000) # Cekamo 4s da se ucitaju kvote
+                        
+                        # Privremeno smanjujemo timeout za sam mec na 15s (da ne blokira 60s)
+                        page.set_default_timeout(15000)
+                        await page.wait_for_timeout(5000) # Cekamo 5s da se ucitaju kvote
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -175,10 +180,13 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                         else:
                             print("    Nema kvota u tekstu.")
                         
+                        # Vracamo timeout na 60s za ucitavanje stranice
+                        page.set_default_timeout(60000) 
+                        
                         # Vracamo se direktno na URL (stabilnije od go_back)
                         await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                        await page.wait_for_timeout(2000)
+                        await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         mecevi = page.locator("ds-promo-match-prematch")
@@ -337,7 +345,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle (klik na 'Sve')... Molim sačekajte do 10 minuta.")
+        await update.message.reply_text("⏳ Skeniram BetOle (20 mečeva)... Molim sačekajte do 10 minuta.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
