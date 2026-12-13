@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Maximum na Renderu (10 meceva)."""
+"""Value scanner za BetOle - Limit 8 meceva na pocetnoj."""
 import argparse
 import asyncio
 import os
@@ -99,30 +99,6 @@ async def route_intercept(route):
     else:
         await route.continue_()
 
-async def safe_process_match(page, current_match, home, away, league_name, fair_matches, matches_list):
-    """Sigurno procesira jedan mec sa strogim timeoutom."""
-    try:
-        # Klik sa timeoutom od 15 sekundi
-        await asyncio.wait_for(current_match.click(force=True), timeout=15.0)
-        
-        # Cekamo da se ucitaju kvote (max 5s)
-        await asyncio.wait_for(page.wait_for_timeout(5000), timeout=8.0)
-        
-        text = await page.inner_text("body")
-        odds = extract_odds(text)
-        
-        if odds:
-            matches_list.append(BetoleMatch(home, away, league_name, odds))
-            print(f"    UZETE KVOTE: {list(odds.keys())}")
-            return True
-        return False
-    except asyncio.TimeoutError:
-        print(f"    TIMEOUT pri ucitavanju meca. Preskacem.")
-        return False
-    except Exception as e:
-        print(f"    Greska: {e}")
-        return False
-
 async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
     from playwright.async_api import async_playwright
     matches: list[BetoleMatch] = []
@@ -142,12 +118,10 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                 ]
             )
             page = await browser.new_page()
-            # DUZI TIMEOUT za ucitavanje pocetne stranice (60s)
             page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
-            # --- FAZA 1: 6 meceva sa pocetne strane ---
-            print("FAZA 1: Otvaram BetOle pocetnu stranicu...")
+            print("Otvaram BetOle (pocetna stranica)...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
             print("Cekam mec...")
@@ -155,11 +129,20 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
+            print("Skrolujem da ucitam sto vise meceva...")
+            # Skrolujemo agresivno da izvucemo meceve iz svih liga na pocetnoj
+            for _ in range(5):
+                await page.mouse.wheel(0, 2000)
+                await page.wait_for_timeout(1000)
+                await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
+                await page.wait_for_timeout(1000)
+            
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Faza 1: pronasao sam {count} meceva na pocetnoj.")
+            print(f"Pronasao sam {count} meceva na stranici. Skeniram prvih 8.")
             
-            for i in range(min(count, 6)):
+            # Skeniramo 8 meceva
+            for i in range(min(count, 8)):
                 try:
                     current_match = mecevi.nth(i)
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -168,90 +151,44 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
                     home = teams[0].strip()
                     away = teams[1].strip()
                     
-                    print(f"  Pocetna ({i+1}/6): {home} vs {away}")
+                    print(f"Proveravam ({i+1}/8): {home} vs {away}")
                     
                     fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
                     
                     if fm:
-                        print(f"  --> POKLOPLJENO: {fm.home} vs {fm.away}")
-                        success = await safe_process_match(page, current_match, home, away, "Overview", fair_matches, matches)
+                        print(f"--> POKLOPLJENO: {fm.home} vs {fm.away}")
+                        await current_match.click(force=True)
+                        await page.wait_for_timeout(4000) # Cekamo da se ucitaju kvote
                         
-                        # Vracamo se na pocetnu
-                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+                        text = await page.inner_text("body")
+                        odds = extract_odds(text)
+                        
+                        if odds:
+                            matches.append(BetoleMatch(home, away, "Unknown", odds))
+                            print(f"    Uzete kvote: {list(odds.keys())}")
+                        else:
+                            print("    Nema kvota u tekstu.")
+                        
+                        # Vracanje NAZAD (dugme Nazad na pretrazivacu)
+                        await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached")
                         await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
-                        gc.collect()  # Cistimo memoriju
-                        
+                        # Osvezavamo lokator jer se DOM promenio
                         mecevi = page.locator("ds-promo-match-prematch")
-                except Exception as e:
-                    print(f"  Preskacem (pocetna): {e}")
-                    continue
-            
-            print(f"FAZA 1 zavrsena. Ukupno pronadjeno do sada: {len(matches)} value betova.")
-            
-            # --- FAZA 2: 4 meca iz Premier Lige ---
-            print("FAZA 2: Pokusavam Premier Ligu za jos 4 meca...")
-            gc.collect()
-            
-            try:
-                await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
-                await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                await page.wait_for_timeout(1500)
-                await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-                
-                # Trazimo Premier Ligu
-                print("  Trazim Premier Ligu...")
-                liga_link = page.get_by_text("Premier Liga", exact=False).first
-                await asyncio.wait_for(liga_link.click(force=True), timeout=15.0)
-                await page.wait_for_timeout(3000)
-                await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-                
-                mecevi_pl = page.locator("ds-promo-match-prematch")
-                count_pl = await mecevi_pl.count()
-                print(f"  U Premier Ligi pronasao sam {count_pl} meceva. Uzimam do 4.")
-                
-                for i in range(min(count_pl, 4)):
+                        
+                except Exception as inner_e:
+                    print(f"Preskacem mec zbog greske: {inner_e}")
+                    # Ako go_back() zapne, idemo na pocetnu
                     try:
-                        current_match = mecevi_pl.nth(i)
-                        teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
-                        if len(teams) < 2: continue
-                        
-                        home = teams[0].strip()
-                        away = teams[1].strip()
-                        
-                        print(f"  PL ({i+1}/4): {home} vs {away}")
-                        
-                        fm = next((f for f in fair_matches if match_names(home, away, f.home, f.away)), None)
-                        
-                        if fm:
-                            print(f"  --> POKLOPLJENO: {fm.home} vs {fm.away}")
-                            await safe_process_match(page, current_match, home, away, "Premier Liga", fair_matches, matches)
-                            
-                            # Vracamo se u Premier Ligu
-                            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
-                            await page.wait_for_selector("ds-promo-match-prematch", state="attached")
-                            await page.wait_for_timeout(1500)
-                            await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-                            
-                            # Ponovo ulazimo u Premier Ligu
-                            try:
-                                liga_link = page.get_by_text("Premier Liga", exact=False).first
-                                await asyncio.wait_for(liga_link.click(force=True), timeout=15.0)
-                                await page.wait_for_timeout(2000)
-                            except: pass
-                            
-                            gc.collect()
-                            mecevi_pl = page.locator("ds-promo-match-prematch")
-                    except Exception as e:
-                        print(f"  Preskacem (PL): {e}")
-                        continue
-                        
-            except Exception as e:
-                print(f"FAZA 2 nije uspela (prelazim na kraj): {e}")
-            
-            print(f"UKUPNO zavrseno. Skenirano value betova: {len(matches)}")
+                        await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+                        await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+                        await page.wait_for_timeout(1500)
+                        await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
+                        mecevi = page.locator("ds-promo-match-prematch")
+                    except: pass
+                    continue
             
             await browser.close()
         except Exception as ex:
@@ -386,7 +323,7 @@ async def scan() -> list[ValueBet]:
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print("2. Skeniram BetOle (cilj: 10 meceva)...")
+    print("2. Skeniram BetOle (8 meceva)...")
     betole = await scrape_betole(fair)
     
     return await find_value(betole, fair)
@@ -404,7 +341,7 @@ def run_bot():
     from telegram.ext import Application, CommandHandler, ContextTypes
 
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("⏳ Skeniram BetOle (cilj 10 mečeva)... Ovo može potrajati do 10 minuta.")
+        await update.message.reply_text("⏳ Skeniram BetOle (8 mečeva)... Molim sačekajte do 10 minuta.")
         try:
             values = await scan()
             await update.message.reply_text(format_results(values))
@@ -414,7 +351,7 @@ def run_bot():
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("Posalji /sken za skeniranje value betova.")
 
-    request = HTTPXRequest(connect_timeout=900, read_timeout=900, write_timeout=900)
+    request = HTTPXRequest(connect_timeout=600, read_timeout=600, write_timeout=600)
     
     print("Cekam 5 sekundi da se stari proces ugasi...")
     time.sleep(5)
