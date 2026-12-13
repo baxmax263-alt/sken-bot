@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Multi-League Commands."""
+"""Value scanner za BetOle - Multi-League sa ispravkama za spor server."""
 import argparse
 import asyncio
 import os
@@ -118,7 +118,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                 ]
             )
             page = await browser.new_page()
-            page.set_default_timeout(60000) 
+            page.set_default_timeout(30000) # Smanjen timeout da ne visi previse
             await page.route("**/*", route_intercept)
             
             print(f"Otvaram BetOle (Tražim ligu: {league_filter})...")
@@ -129,7 +129,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             await page.wait_for_timeout(2000)
             
             print("Skrolujem da ucitam vise meceva...")
-            for _ in range(5):
+            for _ in range(4):
                 await page.mouse.wheel(0, 2000)
                 await page.wait_for_timeout(1000)
                 await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
@@ -140,21 +140,19 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             print(f"Pronasao sam {count} meceva ukupno. Filtriram za: {league_filter}...")
             
             processed = 0
-            # Skeniramo dok ne obradimo 5 meceva iz trazene lige (ili dok ne potrosimo sve sa liste)
             for i in range(min(count, 30)):
                 if processed >= 5:
-                    break # Nasli smo 5, dosta je, cuvamo memoriju
+                    break 
                     
                 try:
                     current_match = mecevi.nth(i)
                     
-                    # PRVO PROVERAVAMO LIGU
                     league_el = await current_match.locator(".es-match-league").all_inner_texts()
                     if not league_el: continue
                     league_name = league_el[0].strip()
                     
-                    # Ako liga ne sadrzi trazeni tekst, preskacemo momentalno!
-                    if league_filter.lower() not in league_name.lower():
+                    # FUZZY FILTER ZA LIGU (npr. "Spain: LaLiga" ce prepoznati "LaLiga")
+                    if fuzz.token_set_ratio(league_filter.lower(), league_name.lower()) < 75:
                         continue
                         
                     teams = await current_match.locator(".es-match-teams-item").all_inner_texts()
@@ -170,7 +168,14 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                     if fm:
                         print(f"--> POKLOPLJENO: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
-                        await page.wait_for_timeout(4000) 
+                        
+                        # PAMETNO CEKANJE: Cekamo da se pojavi tekst kvota (do 10s)
+                        try:
+                            await page.wait_for_selector("text=KONAČAN ISHOD", timeout=10000)
+                        except:
+                            print("    Ucitavanje kvota je predugo trajalo, pokusavam da uzmem sta ima.")
+                        
+                        await page.wait_for_timeout(1000) # Kratka pauza za sigurnost
                         
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
@@ -179,9 +184,18 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                             matches.append(BetoleMatch(home, away, league_name, odds))
                             print(f"    Uzete kvote: {list(odds.keys())}")
                             processed += 1
+                        else:
+                            print("    Nema kvota u tekstu, preskacem.")
                         
-                        await page.go_back()
-                        await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+                        # SIGURNO VRACANJE NAZAD
+                        try:
+                            await page.go_back(wait_until="domcontentloaded")
+                            await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=15000)
+                        except:
+                            print("    go_back nije uspeo, ucitavam pocetnu ispocetka.")
+                            await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
+                            await page.wait_for_selector("ds-promo-match-prematch", state="attached")
+                            
                         await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
@@ -204,9 +218,9 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             
     return matches
 
-def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
+def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     total_goals = 2.6
-    if p_over25 > 0.05 and p_over25 < 0.95:
+    if p_over25 is not None and p_over25 > 0.05 and p_over25 < 0.95:
         total_goals = -math.log(1 - p_over25) / 0.2 if p_over25 < 0.5 else 2.5 + (p_over25 - 0.5) * 2
     
     home_strength = p_1 / (p_1 + p_2) if (p_1 + p_2) > 0 else 0.5
@@ -218,7 +232,6 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
     probs["X"] = p_x
     probs["2"] = p_2
     probs["over15"] = 1 - poisson_cdf(1, total_goals)
-    probs["over25"] = 1 - poisson_cdf(2, total_goals)
     probs["under35"] = poisson_cdf(3, total_goals)
     probs["under45"] = poisson_cdf(4, total_goals)
     probs["home_over15"] = 1 - poisson_cdf(1, lambda_home)
@@ -237,6 +250,9 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25):
     
     probs["at1"] = max(p_1, min(0.99, at1))
     probs["at2"] = max(p_2, min(0.99, at2))
+
+    if p_over25 is not None:
+        probs["over25"] = 1 - poisson_cdf(2, total_goals)
 
     return probs
 
@@ -276,7 +292,7 @@ async def fetch_fair_odds() -> list[FairMatch]:
                     continue
                 
                 p_1 = p_x = p_2 = 0
-                p_over25 = 0.5 
+                p_over25 = None 
                 
                 for mkt in pinny["markets"]:
                     if mkt["key"] == "h2h":
@@ -289,11 +305,11 @@ async def fetch_fair_odds() -> list[FairMatch]:
                         for line in mkt["outcomes"]:
                             if abs(line.get("point", 0) - 2.5) < 0.01:
                                 if line["name"] == "Over":
-                                    p_over25 = 1 / line["price"]
+                                    p_over25_temp = 1 / line["price"]
                                     under = next((o for o in mkt["outcomes"] if o["name"] == "Under" and abs(o.get("point", 0) - 2.5) < 0.01), None)
                                     if under:
                                         p_under = 1 / under["price"]
-                                        p_over25 = p_over25 / (p_over25 + p_under)
+                                        p_over25 = p_over25_temp / (p_over25_temp + p_under)
 
                 if p_1 > 0 and p_2 > 0:
                     all_probs = calculate_all_markets_probs(p_1, p_x, p_2, p_over25)
@@ -347,7 +363,6 @@ def run_bot():
     from telegram import Update
     from telegram.ext import Application, CommandHandler, ContextTypes
 
-    # Glavna funkcija za pokretanje skena sa filterom
     async def run_scan_command(update: Update, ctx: ContextTypes.DEFAULT_TYPE, filter_ime: str):
         await update.message.reply_text(f"⏳ Skeniram BetOle za ligu: {filter_ime}... Molim sačekajte do 5 minuta.")
         try:
@@ -356,7 +371,6 @@ def run_bot():
         except Exception as e:
             await update.message.reply_text(f"❌ Greška: {e}")
 
-    # Definicije komandi
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text(
             "Dobrodošao! Koristi sledeće komande za skeniranje:\n"
@@ -372,7 +386,6 @@ def run_bot():
     async def cmd_sken(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
         await update.message.reply_text("⏳ Skeniram sve dostupne mečeve... Molim sačekajte.")
         try:
-            # Ovde ne filtriramo ligu, uzimamo prvih 8 bilo kojih
             values = await scan("") 
             await update.message.reply_text(format_results(values, "Sve lige"))
         except Exception as e:
@@ -403,7 +416,6 @@ def run_bot():
     
     app = Application.builder().token(TELEGRAM_TOKEN).request(request).build()
     
-    # Dodajemo sve komande
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("sken", cmd_sken))
     app.add_handler(CommandHandler("england", cmd_england))
