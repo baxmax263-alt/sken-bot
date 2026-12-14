@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Fix API credits, early exit, memory safe."""
+"""Value scanner za BetOle - Sa svim ligama i Auto-Restartom."""
 import argparse
 import asyncio
 import os
@@ -106,15 +106,8 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
     from playwright.async_api import async_playwright
     matches: list[BetoleMatch] = []
     
-    # RANA PROVERA: ako nema fer meceva, ne pokreci pretrazivac
-    if len(fair_matches) == 0:
-        print("Nema fer meceva na API-ju. Prekidam pre pokretanja pretrazivaca.")
-        return []
-    
-    browser = None
-    page = None
-    try:
-        async with async_playwright() as p:
+    async with async_playwright() as p:
+        try:
             browser = await p.chromium.launch(
                 headless=True, 
                 args=[
@@ -137,14 +130,14 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
             
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
-            await page.wait_for_timeout(1500)
+            await page.wait_for_timeout(2000)
             
-            print("Skrolujem (3 puta)...")
-            for _ in range(3):
+            print("Skrolujem...")
+            for _ in range(5):
                 await page.mouse.wheel(0, 2000)
-                await page.wait_for_timeout(800)
+                await page.wait_for_timeout(1000)
                 await page.evaluate("document.querySelector('ion-content').scrollToBottom(0, 1000);")
-                await page.wait_for_timeout(800)
+                await page.wait_for_timeout(1000)
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
@@ -193,7 +186,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                         
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
-                        await page.wait_for_timeout(1200)
+                        await page.wait_for_timeout(1500)
                         await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
                         
                         gc.collect() 
@@ -208,28 +201,18 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                         mecevi = page.locator("ds-promo-match-prematch")
                     except: pass
                     continue
-    except Exception as ex:
-        print(f"Kriticna greska: {ex}")
-    finally:
-        try:
-            if page: await page.close()
-        except: pass
-        try:
-            if browser: await browser.close()
-        except: pass
-        gc.collect()
+            
+            await browser.close()
+        except Exception as ex:
+            print(f"Kriticna greska: {ex}")
+            return []
             
     return matches
 
 def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     total_goals = 2.6
-    valid_over25 = False
-    
-    # SANITY CHECK: samo ako je 0.05 < p_over25 < 0.62 (fer kvota 1.61 - 20.0)
-    # Odbija pogresnu liniju 2.0 (kvota ~1.51)
-    if p_over25 is not None and 0.05 < p_over25 < 0.62:
+    if p_over25 is not None and p_over25 > 0.05 and p_over25 < 0.95:
         total_goals = -math.log(1 - p_over25) / 0.2 if p_over25 < 0.5 else 2.5 + (p_over25 - 0.5) * 2
-        valid_over25 = True
     
     home_strength = p_1 / (p_1 + p_2) if (p_1 + p_2) > 0 else 0.5
     lambda_home = total_goals * home_strength
@@ -259,26 +242,13 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     probs["at1"] = max(p_1, min(0.99, at1))
     probs["at2"] = max(p_2, min(0.99, at2))
 
-    if valid_over25:
+    if p_over25 is not None:
         probs["over25"] = 1 - poisson_cdf(2, total_goals)
 
     return probs
 
-async def fetch_fair_odds(league_filter: str) -> list[FairMatch]:
-    # Mapa: filter -> samo potrebna liga (stedi API kredite)
-    league_map = {
-        "Premier League": ["soccer_epl"],
-        "LaLiga": ["soccer_spain_la_liga"],
-        "Bundesliga": ["soccer_germany_bundesliga"],
-        "Serie A": ["soccer_italy_serie_a"],
-        "Ligue 1": ["soccer_france_ligue_one"],
-        "Champions League": ["soccer_uefa_champs_league"],
-        "Eredivisie": ["soccer_netherlands_eredivisie"],
-        "Primeira Liga": ["soccer_portugal_primeira_liga"],
-        "Super Liga": ["soccer_serbia_superliga"]
-    }
-    
-    all_keys = [
+async def fetch_fair_odds() -> list[FairMatch]:
+    league_keys = [
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
         "soccer_uefa_europa_conference_league",
@@ -291,16 +261,10 @@ async def fetch_fair_odds(league_filter: str) -> list[FairMatch]:
         "soccer_netherlands_eredivisie",
         "soccer_portugal_primeira_liga"
     ]
-    
-    if league_filter:
-        keys_to_fetch = league_map.get(league_filter, [])
-    else:
-        keys_to_fetch = all_keys
-    
     out: list[FairMatch] = []
     
     async with httpx.AsyncClient(timeout=20) as c:
-        for key in keys_to_fetch:
+        for key in league_keys:
             url = f"https://api.the-odds-api.com/v4/sports/{key}/odds"
             params = {
                 "apiKey": ODDS_API_KEY,
@@ -312,11 +276,9 @@ async def fetch_fair_odds(league_filter: str) -> list[FairMatch]:
             try:
                 r = await c.get(url, params=params)
                 if r.status_code != 200:
-                    print(f"API GRESKA za {key}: HTTP {r.status_code} - {r.text[:200]}")
                     continue
                 data = r.json()
-            except Exception as e:
-                print(f"API mreza greska za {key}: {e}")
+            except Exception:
                 continue
 
             for game in data:
@@ -326,7 +288,7 @@ async def fetch_fair_odds(league_filter: str) -> list[FairMatch]:
                     continue
                 
                 p_1 = p_x = p_2 = 0
-                p_over25 = None
+                p_over25 = None 
                 
                 for mkt in pinny["markets"]:
                     if mkt["key"] == "h2h":
@@ -377,7 +339,7 @@ async def find_value(betole: list[BetoleMatch], fair: list[FairMatch]) -> list[V
 
 async def scan(league_filter: str) -> list[ValueBet]:
     print(f"1. Preuzimam fer kvote sa API-ja (Filter: {league_filter})...")
-    fair = await fetch_fair_odds(league_filter)
+    fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
     print(f"2. Skeniram BetOle (do 8 meceva) za ligu: {league_filter}...")
