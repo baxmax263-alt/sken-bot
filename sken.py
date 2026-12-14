@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Sa svim ligama, Auto-Restartom i Fix Poisson inverza."""
+"""Value scanner za BetOle - Sa svim ligama i Auto-Restartom."""
 import argparse
 import asyncio
 import os
@@ -52,17 +52,6 @@ def poisson_pmf(k, lam):
 
 def poisson_cdf(k, lam):
     return sum(poisson_pmf(i, lam) for i in range(int(k) + 1))
-
-def total_goals_from_over25(p_over25):
-    """Pravi Poisson inverz: nadji lambda tako da P(X >= 3) = p_over25."""
-    lo, hi = 0.1, 8.0
-    for _ in range(40):
-        mid = (lo + hi) / 2
-        if 1 - poisson_cdf(2, mid) < p_over25:
-            lo = mid
-        else:
-            hi = mid
-    return (lo + hi) / 2
 
 def extract_odds(text: str) -> dict:
     odds = {}
@@ -223,8 +212,7 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
 def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     total_goals = 2.6
     if p_over25 is not None and p_over25 > 0.05 and p_over25 < 0.95:
-        # FIX: pravi Poisson inverz umesto pokvarene aproksimacije
-        total_goals = total_goals_from_over25(p_over25)
+        total_goals = -math.log(1 - p_over25) / 0.2 if p_over25 < 0.5 else 2.5 + (p_over25 - 0.5) * 2
     
     home_strength = p_1 / (p_1 + p_2) if (p_1 + p_2) > 0 else 0.5
     lambda_home = total_goals * home_strength
