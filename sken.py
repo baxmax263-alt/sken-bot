@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Fix BTTS/Over25 independence."""
+"""Value scanner za BetOle - Sa svim ligama, Auto-Restartom i Fixom za 2.5/2.0."""
 import argparse
 import asyncio
 import os
@@ -174,18 +174,8 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                     if fm:
                         print(f"--> POKLOPLJENO: {fm.home} vs {fm.away}")
                         await current_match.click(force=True)
+                        await page.wait_for_timeout(4000) 
                         
-                        # Cekamo da se kvote stvarno ucitaju
-                        try:
-                            await page.wait_for_selector("text=KONAČAN ISHOD", timeout=8000)
-                        except:
-                            print("    Kvote se nisu ucitale na vreme, preskacem.")
-                            await page.go_back()
-                            await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
-                            await page.wait_for_timeout(1000)
-                            continue
-                        
-                        await page.wait_for_timeout(1000)
                         text = await page.inner_text("body")
                         odds = extract_odds(text)
                         
@@ -193,8 +183,6 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
                             matches.append(BetoleMatch(home, away, league_name, odds))
                             print(f"    Uzete kvote: {list(odds.keys())}")
                             processed += 1
-                        else:
-                            print("    Nema kvota u tekstu.")
                         
                         await page.go_back()
                         await page.wait_for_selector("ds-promo-match-prematch", state="attached", timeout=30000)
@@ -222,10 +210,12 @@ async def scrape_betole(fair_matches: list[FairMatch], league_filter: str) -> li
     return matches
 
 def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
-    # Default 2.6 golova ako nemamo validnu 2.5 liniju
     total_goals = 2.6
     valid_over25 = False
-    if p_over25 is not None and 0.05 < p_over25 < 0.65:
+    
+    # SANITY CHECK: over 2.5 treba da ima verovatnocu 35-62% (kvota 1.60-2.85)
+    # Ako API vrati vecu verovatnocu (nizu kvotu), to je verovatno druga linija (2.0)
+    if p_over25 is not None and 0.05 < p_over25 < 0.62:
         total_goals = -math.log(1 - p_over25) / 0.2 if p_over25 < 0.5 else 2.5 + (p_over25 - 0.5) * 2
         valid_over25 = True
     
@@ -257,7 +247,6 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     probs["at1"] = max(p_1, min(0.99, at1))
     probs["at2"] = max(p_2, min(0.99, at2))
 
-    # Over 2.5 dodajemo SAMO ako je Pinnacle dao validnu liniju 2.5
     if valid_over25:
         probs["over25"] = 1 - poisson_cdf(2, total_goals)
 
@@ -315,6 +304,7 @@ async def fetch_fair_odds() -> list[FairMatch]:
                         p_x = raw.get("Draw", 0) / total
                     elif mkt["key"] == "totals":
                         for line in mkt["outcomes"]:
+                            # STROGO: samo linija 2.5
                             if abs(line.get("point", 0) - 2.5) < 0.01:
                                 if line["name"] == "Over":
                                     p_over25_temp = 1 / line["price"]
@@ -322,11 +312,7 @@ async def fetch_fair_odds() -> list[FairMatch]:
                                     if under:
                                         p_under = 1 / under["price"]
                                         p_over25 = p_over25_temp / (p_over25_temp + p_under)
-                                        break
-                    if p_over25 is not None:
-                        break
 
-                # NE preskacemo ceo mec ako nema 2.5! Samo p_over25 ostaje None
                 if p_1 > 0 and p_2 > 0:
                     all_probs = calculate_all_markets_probs(p_1, p_x, p_2, p_over25)
                     out.append(FairMatch(game["home_team"], game["away_team"], all_probs))
