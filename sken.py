@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Sa svim ligama i Auto-Restartom."""
+"""Value scanner za BetOle - Sa svim ligama, Auto-Restartom i Fixom za liniju 2.5."""
 import argparse
 import asyncio
 import os
@@ -248,7 +248,6 @@ def calculate_all_markets_probs(p_1, p_x, p_2, p_over25=None):
     return probs
 
 async def fetch_fair_odds() -> list[FairMatch]:
-    # DODATE SU HOLANDIJA, LIGA SAMPIONA I PORTUGAL
     league_keys = [
         "soccer_uefa_champs_league",
         "soccer_uefa_europa_league",
@@ -289,7 +288,7 @@ async def fetch_fair_odds() -> list[FairMatch]:
                     continue
                 
                 p_1 = p_x = p_2 = 0
-                p_over25 = None 
+                p_over25 = None
                 
                 for mkt in pinny["markets"]:
                     if mkt["key"] == "h2h":
@@ -300,6 +299,7 @@ async def fetch_fair_odds() -> list[FairMatch]:
                         p_x = raw.get("Draw", 0) / total
                     elif mkt["key"] == "totals":
                         for line in mkt["outcomes"]:
+                            # STROGA PROVERA: samo linija 2.5
                             if abs(line.get("point", 0) - 2.5) < 0.01:
                                 if line["name"] == "Over":
                                     p_over25_temp = 1 / line["price"]
@@ -307,6 +307,19 @@ async def fetch_fair_odds() -> list[FairMatch]:
                                     if under:
                                         p_under = 1 / under["price"]
                                         p_over25 = p_over25_temp / (p_over25_temp + p_under)
+                                        break
+                    if p_over25 is not None:
+                        break
+
+                # Ako Pinnacle NIJE poslao liniju 2.5, preskacemo ceo mec
+                if p_over25 is None:
+                    print(f"Preskacem mec {game['home_team']} vs {game['away_team']} - nema Pinnacle linije 2.5")
+                    continue
+                
+                # DODATNA ZASTITA: ako je sansa za Over 2.5 nerealno visoka (> 65%), preskacemo
+                if p_over25 > 0.65:
+                    print(f"Preskacem mec {game['home_team']} vs {game['away_team']} - sumnjivo visoka sansa za Over 2.5 ({p_over25*100:.1f}%)")
+                    continue
 
                 if p_1 > 0 and p_2 > 0:
                     all_probs = calculate_all_markets_probs(p_1, p_x, p_2, p_over25)
@@ -369,7 +382,6 @@ def run_bot():
         except Exception as e:
             await update.message.reply_text(f"❌ Greška: {e}")
             
-        # AUTOMATSKI RESTART NAKON SKENA
         await update.message.reply_text("♻️ Skeniranje zavrseno. Restartujem server da oslobodim memoriju...")
         time.sleep(2)
         os._exit(0) 
