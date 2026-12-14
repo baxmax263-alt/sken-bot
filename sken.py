@@ -1,4 +1,4 @@
-"""Value scanner za BetOle - Zlatna Verzija (8 meceva, bez filtera)."""
+"""Value scanner za BetOle - Sa /restart komandom i auto-ciscenjem."""
 import argparse
 import asyncio
 import os
@@ -122,18 +122,17 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             )
             page = await browser.new_page()
             await page.set_viewport_size({"width": 400, "height": 800})
-            
             page.set_default_timeout(60000) 
             await page.route("**/*", route_intercept)
             
-            print("Otvaram BetOle (glavna stranica)...")
+            print("Otvaram BetOle...")
             await page.goto("https://www.betole.ba/sport/S/overview", wait_until="domcontentloaded")
             
             await page.wait_for_selector("ds-promo-match-prematch", state="attached")
             await page.evaluate("document.querySelectorAll('ion-modal').forEach(el => el.remove());")
             await page.wait_for_timeout(2000)
             
-            print("Skrolujem da ucitam vise meceva...")
+            print("Skrolujem...")
             for _ in range(5):
                 await page.mouse.wheel(0, 2000)
                 await page.wait_for_timeout(1000)
@@ -142,16 +141,15 @@ async def scrape_betole(fair_matches: list[FairMatch]) -> list[BetoleMatch]:
             
             mecevi = page.locator("ds-promo-match-prematch")
             count = await mecevi.count()
-            print(f"Pronasao sam {count} meceva ukupno. Skeniram do 8.")
+            print(f"Pronasao sam {count} meceva. Skeniram do 8.")
             
             processed = 0
             for i in range(min(count, 15)): 
-                if processed >= 8: # LIMIT 8
+                if processed >= 8: 
                     break
                     
                 try:
                     current_match = mecevi.nth(i)
-                    
                     league_el = await current_match.locator(".es-match-league").all_inner_texts()
                     league_name = league_el[0].strip() if league_el else "Unknown"
                         
@@ -334,7 +332,7 @@ async def scan() -> list[ValueBet]:
     fair = await fetch_fair_odds()
     print(f"   Uspesno ucitano {len(fair)} fer meceva.")
     
-    print("2. Skeniram BetOle (do 8 meceva)...")
+    print("2. Skeniram BetOle...")
     betole = await scrape_betole(fair)
     
     return await find_value(betole, fair)
@@ -358,9 +356,24 @@ def run_bot():
             await update.message.reply_text(format_results(values))
         except Exception as e:
             await update.message.reply_text(f"❌ Greška: {e}")
+        
+        # --- AUTOMATSKI RESTART NAKON SKENA ---
+        # Ovo oslobadja 100% memorije za sledeci sken
+        await update.message.reply_text("♻️ Skeniranje zavrseno. Restartujem server da oslobodim memoriju...")
+        time.sleep(2)
+        os._exit(0) # Ubija proces, Render ga automatski vraca za 30 sekundi
+
+    async def cmd_restart(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
+        await update.message.reply_text("🔄 Primoran sam da se restartujem. Sacekajte 40 sekundi, pa posaljite /sken ponovo.")
+        time.sleep(1)
+        os._exit(0) # Ubija proces
 
     async def cmd_start(update: Update, ctx: ContextTypes.DEFAULT_TYPE):
-        await update.message.reply_text("Posalji /sken za skeniranje value betova.")
+        await update.message.reply_text(
+            "Dobrodošao! Koristi komande:\n"
+            "/sken - Skenira do 8 mečeva\n"
+            "/restart - Ako bot ne odgovara, ovo ga resetuje (sacekajte 40s)"
+        )
 
     request = HTTPXRequest(connect_timeout=600, read_timeout=600, write_timeout=600)
     
@@ -371,8 +384,9 @@ def run_bot():
     
     app.add_handler(CommandHandler("start", cmd_start))
     app.add_handler(CommandHandler("sken", cmd_sken))
+    app.add_handler(CommandHandler("restart", cmd_restart))
     
-    print("Bot pokrenut. Komanda: /sken")
+    print("Bot pokrenut. Komanda: /sken i /restart")
     app.run_polling(drop_pending_updates=True)
 
 class DummyHandler(BaseHTTPRequestHandler):
